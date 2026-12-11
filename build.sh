@@ -16,9 +16,7 @@ cp Info.plist "$APP/Contents/"
 cp shell/layout-flip.zsh "$APP/Contents/Resources/"
 # The Claude Code mod, without its tests and the files Claude Code generates in it.
 rsync -a --exclude '*.test.ts' --exclude tsconfig.json --exclude types claude-code/ "$APP/Contents/Resources/claude-code/"
-# Ad-hoc signatures are identified by their hash, so macOS would drop the Accessibility grant on every rebuild.
-# Requiring only the bundle identifier keeps the grant across rebuilds.
-codesign --force --sign - --requirements '=designated => identifier "com.morrishoresh.LayoutFlip"' "$APP"
+codesign --force --sign - "$APP"
 echo "Built $APP"
 
 if [[ "${1:-}" == "--install" ]]; then
