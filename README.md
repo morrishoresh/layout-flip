@@ -28,7 +28,7 @@ In a terminal the shortcut types U+E000, which converts the text before the curs
 - zsh: source `layout-flip.zsh` from `~/.zshrc` (see the header of `shell/layout-flip.zsh`).
 - Claude Code: the mod in `claude-code/`. When `claude` is on the `PATH`, `./build.sh --install` copies it to `~/Library/Application Support/LayoutFlip/claude-code` and adds that folder to `CLAUDE_CODE_PLUGIN_DIRS` in `~/.claude/settings.json`. It runs from outside the app because Claude Code writes into the plugin folders it loads, which would break the app's signature.
 
-Accessibility access is needed for sending ⌘C/⌘V and for checking app menus for shortcut conflicts. The app is ad-hoc signed, so after each rebuild remove and re-add it under System Settings › Privacy & Security › Accessibility.
+Accessibility access is needed for sending ⌘C/⌘V and for checking app menus for shortcut conflicts. Built with `--cert IDENTITY` or `--bundle-id`, the permission carries over to new builds; signed ad hoc (the default), remove and re-add it under System Settings › Privacy & Security › Accessibility after each rebuild.
 
 Command-line check of the layout maps:
 
