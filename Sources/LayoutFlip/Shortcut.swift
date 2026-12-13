@@ -6,7 +6,7 @@ struct Shortcut: Equatable {
     let keyCode: UInt32
     let modifiers: UInt32
 
-    static let `default` = Shortcut(keyCode: UInt32(kVK_ANSI_L), modifiers: UInt32(controlKey | optionKey | cmdKey))
+    static let `default` = Shortcut(keyCode: UInt32(kVK_Space), modifiers: UInt32(controlKey | optionKey | cmdKey))
     static let modifierMask = UInt32(cmdKey | optionKey | controlKey | shiftKey)
 
     private static let keyCodeKey = "shortcutKeyCode"

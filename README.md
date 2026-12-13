@@ -17,7 +17,7 @@ Menu-bar app that fixes text typed with the wrong keyboard layout (e.g. `akuo` -
 
 1. Open `/Applications/LayoutFlip.app` (keyboard icon in the menu bar) and grant Accessibility access when asked.
 2. Either:
-   - press the shortcut (default ⌃⌥⌘L): converts the selection, or with nothing selected, the text before the caret on its line (all of it if typed in one layout, otherwise its trailing run typed in one layout), or
+   - press the shortcut (default ⌃⌥⌘Space): converts the selection, or with nothing selected, the text before the caret on its line (all of it if typed in one layout, otherwise its trailing run typed in one layout), or
    - select text and right-click -> Services -> Convert Keyboard Layout (shown only when text is selected).
 3. Settings… -> click the shortcut field and press a new combination. If it is already used by a macOS shortcut or by a menu item of a running app, a warning lists where; you can cancel or use it anyway.
 
