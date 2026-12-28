@@ -9,8 +9,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var statusItem: NSStatusItem!
     private var hotKey: HotKey!
     private var settings: SettingsWindowController?
-    private lazy var autoFlip = AutoFlip { [weak self] conversion in
-        self?.log.info("Flipped automatically \(conversion.source.name) -> \(conversion.target.name)")
+    private lazy var autoFlip = AutoFlip { [weak self] source, target in
+        self?.log.info("Flipped automatically \(source.name) -> \(target.name)")
     }
     private var converting = false
 

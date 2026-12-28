@@ -20,21 +20,15 @@ if let command = arguments.first, ["--list", "--detect", "--convert", "--flip-li
                 let words = text.split(separator: " ").map { word in
                     word.unicodeScalars.compactMap { source?.strokes[String($0)] }
                 }
-                let conversion = source.flatMap {
-                    WrongLayoutDetector.conversion(of: words.last ?? [], typedOn: $0, among: layouts)
-                }
-                guard let conversion else {
+                guard let source, let result = WrongLayoutDetector.detect(words, typedOn: source, among: layouts) else {
                     print("\(text)\t-")
                     continue
                 }
-                let count = 1 + WrongLayoutDetector.earlierWordCount(
-                    in: words.dropLast(), from: conversion.source, to: conversion.target
-                )
                 let converted = words.enumerated().map { index, strokes in
-                    let layout = index < words.count - count ? conversion.source : conversion.target
+                    let layout = index < words.count - result.wordCount ? source : result.target
                     return WrongLayoutDetector.text(of: strokes, on: layout) ?? ""
                 }
-                print("\(text)\t\(conversion.target.name): \(converted.joined(separator: " "))")
+                print("\(text)\t\(result.target.name): \(converted.joined(separator: " "))")
             }
         }
         exit(0)

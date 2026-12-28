@@ -23,9 +23,11 @@ Menu-bar app that fixes text typed with the wrong keyboard layout (e.g. `akuo` -
 
 The shortcut copies the selection, pastes the converted text and restores the clipboard. With nothing selected, it selects the text via Accessibility, or in apps that don't expose it (e.g. Firefox) with ⇧⌘← (⇧⌘→ in a right-to-left paragraph), then pastes the line with only its trailing run converted. The Services entry replaces the selection directly without touching the clipboard. If the Services entry is missing, enable it in System Settings › Keyboard › Keyboard Shortcuts › Services › Text.
 
-**Flip automatically** (Settings…, off by default): on Space, the word just typed is converted if it is misspelled in the current layout's language and exactly one other layout gives a correctly spelled word of at least 4 letters. The input source switches too.
+**Flip automatically** (Settings…, off by default): on Space, the text just typed is converted if it is misspelled in the current layout's language and correctly spelled on exactly one other layout. The input source switches too.
 
-- Words right before it that were typed on the same layout are converted with it, whatever their length, back to the first one that is correctly spelled as typed or wouldn't be when converted.
+- A single word needs at least 4 letters. Several words are converted together if those that are correct only when converted have at least 3 letters in total.
+- Words that are correct on both layouts (`to` / `אם`) follow the words around them: they are converted after a converted word or at the start of a sentence, but not after a word that stays as typed.
+- At most the last 10 words are considered, back to the last click, Return or app switch.
 - The shortcut undoes the flip if pressed before typing or clicking anything else. That word is then left alone until LayoutFlip restarts.
 - Off in terminals and code editors unless enabled for the app with "Flip Automatically in ..." in the menu.
 - Words ended with Return or Tab are not checked, and a flip is skipped when typing continues within about 30 ms.

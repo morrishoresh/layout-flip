@@ -5,38 +5,59 @@ import os
 /// Decides whether a word was typed on the wrong layout, using the macOS spelling dictionaries.
 @MainActor
 enum WrongLayoutDetector {
-    static let minimumLetters = 4
+    /// Letters needed in words that are correct only when converted, to convert a single word or several together.
+    private static let minimumLetters = (oneWord: 4, severalWords: 3)
 
-    /// The conversion to use when the typed word is misspelled in the current layout's language and exactly one
-    /// other result is a correctly spelled word in its layout's language. Nil otherwise.
-    static func conversion(of strokes: [KeyStroke], typedOn current: KeyboardLayout, among layouts: [KeyboardLayout]) -> Conversion? {
-        guard strokes.count >= minimumLetters, let typed = text(of: strokes, on: current),
-              let languages = dictionaries(for: current), !isSpelledCorrectly(typed, in: languages) else { return nil }
-        var matches: [Conversion] = []
-        for target in layouts where target.id != current.id {
-            guard let converted = text(of: strokes, on: target), converted != typed,
-                  !matches.contains(where: { $0.text == converted }),
-                  let word = word(in: converted), word.filter(\.isLetter).count >= minimumLetters, let languages = dictionaries(for: target),
-                  isSpelledCorrectly(word, in: languages) else { continue }
-            matches.append(Conversion(source: current, target: target, text: converted))
-        }
-        return matches.count == 1 ? matches[0] : nil
+    struct Result {
+        let target: KeyboardLayout
+        /// How many of the last words to convert.
+        let wordCount: Int
     }
 
-    /// How many words right before a flipped one were typed on the wrong layout too. Counts back until a word that is
-    /// correctly spelled as typed or wouldn't be when converted. Words of any length count, since the flipped word
-    /// already shows that the layout is wrong. Words that are the same on both layouts (numbers) don't end the count.
-    static func earlierWordCount(in words: [[KeyStroke]], from source: KeyboardLayout, to target: KeyboardLayout) -> Int {
-        guard let sourceLanguages = dictionaries(for: source), let targetLanguages = dictionaries(for: target) else { return 0 }
-        var count = 0
-        for (index, strokes) in words.reversed().enumerated() {
-            guard let typed = text(of: strokes, on: source), let converted = text(of: strokes, on: target) else { break }
-            if typed == converted { continue }
-            guard !isSpelledCorrectly(typed, in: sourceLanguages), let word = word(in: converted),
-                  isSpelledCorrectly(word, in: targetLanguages) else { break }
-            count = index + 1
+    /// What to convert once the last of `words` is typed; nil unless exactly one other layout fits. The last word has
+    /// to be correctly spelled when converted, and the converted words need `minimumLetters` letters in words that
+    /// are misspelled as typed.
+    static func detect(_ words: [[KeyStroke]], typedOn source: KeyboardLayout, among layouts: [KeyboardLayout]) -> Result? {
+        guard let last = words.last, let typed = text(of: last, on: source) else { return nil }
+        var results: [(text: String, result: Result)] = []
+        for target in layouts where target.id != source.id {
+            guard let converted = text(of: last, on: target), converted != typed,
+                  !results.contains(where: { $0.text == converted }),
+                  let wordCount = wrongWordCount(in: words, from: source, to: target) else { continue }
+            results.append((converted, Result(target: target, wordCount: wordCount)))
         }
-        return count
+        return results.count == 1 ? results[0].result : nil
+    }
+
+    /// Counts back from the last word while the words are correctly spelled when converted. Those also correct as
+    /// typed are decided by the words around them: they count if they follow a word that is correct only when
+    /// converted or start the sentence, but not if they follow a word that isn't converted.
+    private static func wrongWordCount(in words: [[KeyStroke]], from source: KeyboardLayout, to target: KeyboardLayout) -> Int? {
+        guard let sourceLanguages = dictionaries(for: source), let targetLanguages = dictionaries(for: target) else { return nil }
+        // Back to the earliest word that is correct only when converted, and to the earliest one correct when converted.
+        var certain = 0
+        var possible = 0
+        var evidence = 0
+        var startsSentence = true
+        for (index, strokes) in words.reversed().enumerated() {
+            guard let typed = text(of: strokes, on: source), let converted = text(of: strokes, on: target) else {
+                startsSentence = false
+                break
+            }
+            // The same on both layouts, e.g. a number.
+            if typed == converted { continue }
+            guard let word = word(in: converted), isSpelledCorrectly(word, in: targetLanguages) else {
+                startsSentence = typed.last.map { ".!?".contains($0) } ?? false
+                break
+            }
+            possible = index + 1
+            if !isSpelledCorrectly(typed, in: sourceLanguages) {
+                certain = possible
+                evidence += word.filter(\.isLetter).count
+            }
+        }
+        let count = startsSentence ? possible : certain
+        return evidence >= (count > 1 ? minimumLetters.severalWords : minimumLetters.oneWord) ? count : nil
     }
 
     static func text(of strokes: [KeyStroke], on layout: KeyboardLayout) -> String? {
@@ -116,7 +137,7 @@ final class AutoFlip {
     }
 
     private let log = Logger(subsystem: "com.morrishoresh.LayoutFlip", category: "autoflip")
-    private let onFlip: (Conversion) -> Void
+    private let onFlip: (_ source: KeyboardLayout, _ target: KeyboardLayout) -> Void
     private var tap: CFMachPort?
     private var runLoopSource: CFRunLoopSource?
     private var layouts: [KeyboardLayout] = []
@@ -130,7 +151,7 @@ final class AutoFlip {
 
     var isRunning: Bool { tap != nil }
 
-    init(onFlip: @escaping (Conversion) -> Void) {
+    init(onFlip: @escaping (_ source: KeyboardLayout, _ target: KeyboardLayout) -> Void) {
         self.onFlip = onFlip
         NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main
@@ -268,9 +289,16 @@ final class AutoFlip {
             return
         }
         let strokes = word.keys.map(\.stroke)
-        guard let typed = WrongLayoutDetector.text(of: strokes, on: layout),
-              let conversion = WrongLayoutDetector.conversion(of: strokes, typedOn: layout, among: layouts)
-        else { return }
+        guard let typed = WrongLayoutDetector.text(of: strokes, on: layout) else { return }
+        // Words typed before this one on the same layout, nearest last, back to one whose flip was undone.
+        let candidates = Array(history.previous.dropLast().reversed().prefix { word in
+            word.startIsKnown && !word.keys.isEmpty && word.keys.allSatisfy { $0.layoutID == layout.id }
+                && !rejectedWords.contains(WrongLayoutDetector.text(of: word.keys.map(\.stroke), on: layout) ?? "")
+        }.reversed()).map { $0.keys.map(\.stroke) }
+        guard let result = WrongLayoutDetector.detect(candidates + [strokes], typedOn: layout, among: layouts) else { return }
+        let words = (candidates + [strokes]).suffix(result.wordCount)
+        // The last word by itself, if it alone is reason enough to flip.
+        let lastWord = WrongLayoutDetector.detect([strokes], typedOn: layout, among: layouts) == nil ? nil : [strokes]
         // From here on the word would be flipped. Reasons for not doing so are logged without the word.
         guard let bundleID = NSWorkspace.shared.frontmostApplication?.bundleIdentifier, Self.isAllowed(in: bundleID) else {
             log.info("Skipped: off in this app")
@@ -282,19 +310,12 @@ final class AutoFlip {
         }
         // Terminals don't autocorrect, and the caret they report needn't be where a full-screen program draws it.
         let checksCaret = !AppDelegate.terminalBundleIDs.contains(bundleID)
-        // Words typed before this one on the same layout, nearest last.
-        let candidates = Array(history.previous.dropLast().reversed().prefix {
-            $0.startIsKnown && !$0.keys.isEmpty && $0.keys.allSatisfy { $0.layoutID == layout.id }
-        }.reversed()).map { $0.keys.map(\.stroke) }
-        let earlier = candidates.suffix(
-            WrongLayoutDetector.earlierWordCount(in: candidates, from: layout, to: conversion.target)
-        )
         func flip(_ words: [[KeyStroke]]) -> Flip {
             func line(on layout: KeyboardLayout) -> String {
                 words.map { (WrongLayoutDetector.text(of: $0, on: layout) ?? "") + " " }.joined()
             }
             return Flip(
-                word: typed, typed: line(on: layout), converted: line(on: conversion.target), wordCount: words.count,
+                word: typed, typed: line(on: layout), converted: line(on: result.target), wordCount: words.count,
                 source: layout
             )
         }
@@ -307,17 +328,17 @@ final class AutoFlip {
                 log.info("Skipped: typing continued")
                 return
             }
-            // If an earlier word isn't in the text as typed, convert only this one.
-            let options = earlier.isEmpty ? [flip([strokes])] : [flip(earlier + [strokes]), flip([strokes])]
+            // If an earlier word isn't in the text as typed, try only the last one.
+            let options = [Array(words), lastWord].compactMap { $0 }.map(flip)
             guard let flip = options.first(where: { !checksCaret || Self.textBeforeCaretMatches($0.typed) }) else {
                 log.info("Skipped: different text before the caret in \(bundleID, privacy: .public)")
                 return
             }
             Keyboard.replace(last: flip.typed.count, with: flip.converted)
-            history.convertLastWords(flip.wordCount, to: conversion.target.id)
-            conversion.target.select()
+            history.convertLastWords(flip.wordCount, to: result.target.id)
+            result.target.select()
             lastFlip = flip
-            onFlip(conversion)
+            onFlip(layout, result.target)
         }
     }
 
