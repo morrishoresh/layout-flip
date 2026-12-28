@@ -25,10 +25,11 @@ The shortcut copies the selection, pastes the converted text and restores the cl
 
 **Flip automatically** (Settings…, off by default): on Space, the word just typed is converted if it is misspelled in the current layout's language and exactly one other layout gives a correctly spelled word of at least 4 letters. The input source switches too.
 
+- Words right before it that were typed on the same layout are converted with it, whatever their length, back to the first one that is correctly spelled as typed or wouldn't be when converted.
 - The shortcut undoes the flip if pressed before typing or clicking anything else. That word is then left alone until LayoutFlip restarts.
 - Off in terminals and code editors unless enabled for the app with "Flip Automatically in ..." in the menu.
 - Words ended with Return or Tab are not checked, and a flip is skipped when typing continues within about 30 ms.
-- It needs a macOS spelling dictionary for each layout's language. The keys of the current word are kept in memory only and never logged.
+- It needs a macOS spelling dictionary for each layout's language. The keys of the last few words are kept in memory only and never logged.
 
 In a terminal the shortcut types U+E000, which converts the text before the cursor in:
 

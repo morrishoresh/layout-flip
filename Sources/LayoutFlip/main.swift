@@ -5,7 +5,7 @@ import AppKit
 //   LayoutFlip --convert "akuo"       conversion to every other layout
 //   LayoutFlip --flip-line "ls -שךך"  shell line with its trailing wrong-layout run converted (used by the zsh widget);
 //                                     printed without a newline, and the active input source switches to the target
-//   LayoutFlip --detect WORD...       for each word, what "Flip automatically" would do with it
+//   LayoutFlip --detect TEXT...       for each text, what "Flip automatically" would do at the end of its last word
 let arguments = Array(CommandLine.arguments.dropFirst())
 if let command = arguments.first, ["--list", "--detect", "--convert", "--flip-line"].contains(command) {
     let layouts = KeyboardLayout.enabled()
@@ -15,13 +15,26 @@ if let command = arguments.first, ["--list", "--detect", "--convert", "--flip-li
     }
     if command == "--detect" {
         MainActor.assumeIsolated {
-            for word in arguments.dropFirst() {
-                let source = LayoutConverter.sourceLayout(of: word, among: layouts)
-                let strokes = word.unicodeScalars.compactMap { source?.strokes[String($0)] }
-                let conversion = source.flatMap {
-                    WrongLayoutDetector.conversion(of: strokes, typedOn: $0, among: layouts)
+            for text in arguments.dropFirst() {
+                let source = LayoutConverter.sourceLayout(of: text, among: layouts)
+                let words = text.split(separator: " ").map { word in
+                    word.unicodeScalars.compactMap { source?.strokes[String($0)] }
                 }
-                print("\(word)\t\(conversion.map { "\($0.target.name): \($0.text)" } ?? "-")")
+                let conversion = source.flatMap {
+                    WrongLayoutDetector.conversion(of: words.last ?? [], typedOn: $0, among: layouts)
+                }
+                guard let conversion else {
+                    print("\(text)\t-")
+                    continue
+                }
+                let count = 1 + WrongLayoutDetector.earlierWordCount(
+                    in: words.dropLast(), from: conversion.source, to: conversion.target
+                )
+                let converted = words.enumerated().map { index, strokes in
+                    let layout = index < words.count - count ? conversion.source : conversion.target
+                    return WrongLayoutDetector.text(of: strokes, on: layout) ?? ""
+                }
+                print("\(text)\t\(conversion.target.name): \(converted.joined(separator: " "))")
             }
         }
         exit(0)

@@ -16,11 +16,27 @@ enum WrongLayoutDetector {
         for target in layouts where target.id != current.id {
             guard let converted = text(of: strokes, on: target), converted != typed,
                   !matches.contains(where: { $0.text == converted }),
-                  let word = word(in: converted), let languages = dictionaries(for: target),
+                  let word = word(in: converted), word.filter(\.isLetter).count >= minimumLetters, let languages = dictionaries(for: target),
                   isSpelledCorrectly(word, in: languages) else { continue }
             matches.append(Conversion(source: current, target: target, text: converted))
         }
         return matches.count == 1 ? matches[0] : nil
+    }
+
+    /// How many words right before a flipped one were typed on the wrong layout too. Counts back until a word that is
+    /// correctly spelled as typed or wouldn't be when converted. Words of any length count, since the flipped word
+    /// already shows that the layout is wrong. Words that are the same on both layouts (numbers) don't end the count.
+    static func earlierWordCount(in words: [[KeyStroke]], from source: KeyboardLayout, to target: KeyboardLayout) -> Int {
+        guard let sourceLanguages = dictionaries(for: source), let targetLanguages = dictionaries(for: target) else { return 0 }
+        var count = 0
+        for (index, strokes) in words.reversed().enumerated() {
+            guard let typed = text(of: strokes, on: source), let converted = text(of: strokes, on: target) else { break }
+            if typed == converted { continue }
+            guard !isSpelledCorrectly(typed, in: sourceLanguages), let word = word(in: converted),
+                  isSpelledCorrectly(word, in: targetLanguages) else { break }
+            count = index + 1
+        }
+        return count
     }
 
     static func text(of strokes: [KeyStroke], on layout: KeyboardLayout) -> String? {
@@ -28,10 +44,13 @@ enum WrongLayoutDetector {
         return characters.count == strokes.count ? characters.joined() : nil
     }
 
-    /// The text without surrounding punctuation; nil when it is too short or not a plain word.
+    /// Marks that may appear inside a word: apostrophes, geresh and gershayim.
+    private static let innerMarks: Set<Character> = ["'", "\u{2019}", "\"", "\u{5F3}", "\u{5F4}"]
+
+    /// The text without surrounding punctuation; nil when it isn't a plain word.
     private static func word(in text: String) -> String? {
         let word = text.trimmingCharacters(in: .punctuationCharacters)
-        guard word.count >= minimumLetters, word.allSatisfy(\.isLetter) else { return nil }
+        guard !word.isEmpty, word.allSatisfy({ $0.isLetter || innerMarks.contains($0) }) else { return nil }
         // The spell checker accepts any all-caps word as an acronym.
         return word == word.uppercased() ? word.lowercased() : word
     }
@@ -56,12 +75,17 @@ enum WrongLayoutDetector {
 }
 
 /// Watches typing and, on Space, converts a word typed on the wrong layout. Typed keys are kept in memory only,
-/// for the current word, and are never logged.
+/// for the last few words, and are never logged.
 @MainActor
 final class AutoFlip {
     private struct Flip {
+        /// The word that caused the flip.
+        let word: String
+        /// Everything that was converted, including earlier words.
         let typed: String
-        let conversion: Conversion
+        let converted: String
+        let wordCount: Int
+        let source: KeyboardLayout
     }
 
     private static let enabledKey = "autoFlip"
@@ -97,10 +121,7 @@ final class AutoFlip {
     private var runLoopSource: CFRunLoopSource?
     private var layouts: [KeyboardLayout] = []
 
-    private var strokes: [KeyStroke] = []
-    private var wordLayoutID: String?
-    /// False when `strokes` isn't the whole word (e.g. after deleting into earlier text); lasts until the word ends.
-    private var wordIsKnown = true
+    private var history = TypingHistory()
     /// Counts key presses and clicks, to notice any that arrive while a flip is pending.
     private var eventCount = 0
     private var lastFlip: Flip?
@@ -163,10 +184,11 @@ final class AutoFlip {
     func undoLastFlip() -> KeyboardLayout? {
         guard let flip = lastFlip else { return nil }
         lastFlip = nil
-        rejectedWords.insert(flip.typed)
-        Keyboard.replace(last: flip.conversion.text.count + 1, with: flip.typed + " ")
-        flip.conversion.source.select()
-        return flip.conversion.source
+        rejectedWords.insert(flip.word)
+        Keyboard.replace(last: flip.converted.count, with: flip.typed)
+        history.convertLastWords(flip.wordCount, to: flip.source.id)
+        flip.source.select()
+        return flip.source
     }
 
     // MARK: Events
@@ -182,44 +204,36 @@ final class AutoFlip {
 
         let keyCode = UInt16(event.getIntegerValueField(.keyboardEventKeycode))
         let flags = event.flags
-        if isShortcut(keyCode, flags) { return }
-        let word = (strokes: strokes, layoutID: wordLayoutID, isKnown: wordIsKnown)
+        if isShortcut(keyCode, flags) {
+            // Unless it undoes a flip, the shortcut converts text that `history` can't follow.
+            if lastFlip == nil {
+                history.reset(startIsKnown: history.current.keys.isEmpty && history.current.startIsKnown)
+            }
+            return
+        }
         eventCount += 1
         lastFlip = nil
 
-        if !flags.isDisjoint(with: [.maskCommand, .maskControl]) { return startWord() }
+        if !flags.isDisjoint(with: [.maskCommand, .maskControl]) { return history.reset() }
         if keyCode == UInt16(kVK_Delete) {
-            if strokes.isEmpty || flags.contains(.maskAlternate) {
-                startWord()
-                wordIsKnown = false
-            } else {
-                strokes.removeLast()
-            }
+            // Option-Delete removes a word in some apps and a character in others.
+            if flags.contains(.maskAlternate) { history.reset(startIsKnown: false) } else { history.backspace() }
             return
         }
         let stroke = KeyStroke(keyCode: keyCode, shift: flags.contains(.maskShift))
         let layoutID = KeyboardLayout.currentID()
         guard let layout = layouts.first(where: { $0.id == layoutID }) else {
             // An input method, which composes text itself.
-            startWord()
-            wordIsKnown = false
-            return
+            return history.reset(startIsKnown: false)
         }
         // Return, Tab, arrows, Escape, ...
-        guard let character = layout.output[stroke] else { return startWord() }
+        guard let character = layout.output[stroke] else { return history.reset() }
         if character == " " {
-            startWord()
-            if word.isKnown, word.layoutID == layout.id {
-                wordEnded(word.strokes, on: layout)
-            } else if !word.strokes.isEmpty {
-                log.info("Skipped: incomplete word, or typed with Option, Caps Lock or two layouts")
-            }
+            wordEnded(history.space(), on: layout)
             return
         }
-        if strokes.isEmpty { wordLayoutID = layout.id }
-        // Option and Caps Lock type characters that `KeyboardLayout.output` doesn't cover.
-        if wordLayoutID != layout.id || !flags.isDisjoint(with: [.maskAlternate, .maskAlphaShift]) { wordIsKnown = false }
-        strokes.append(stroke)
+        let isPlain = flags.isDisjoint(with: [.maskAlternate, .maskAlphaShift])
+        history.type(.init(stroke: stroke, layoutID: isPlain ? layout.id : nil))
     }
 
     private func isShortcut(_ keyCode: UInt16, _ flags: CGEventFlags) -> Bool {
@@ -231,21 +245,29 @@ final class AutoFlip {
         return Shortcut(keyCode: UInt32(keyCode), modifiers: UInt32(modifiers)) == Shortcut.saved
     }
 
-    private func startWord() {
-        strokes = []
-        wordLayoutID = nil
-        wordIsKnown = true
-    }
-
     private func userActed() {
         eventCount += 1
         lastFlip = nil
-        startWord()
+        history.reset()
     }
 
     // MARK: Flipping
 
-    private func wordEnded(_ strokes: [KeyStroke], on layout: KeyboardLayout) {
+    private func wordEnded(_ word: TypingHistory.Word, on layout: KeyboardLayout) {
+        guard !word.keys.isEmpty else { return }
+        guard word.startIsKnown else {
+            log.info("Skipped: start of the word not seen")
+            return
+        }
+        guard word.keys.allSatisfy({ $0.layoutID != nil }) else {
+            log.info("Skipped: typed with Option or Caps Lock")
+            return
+        }
+        guard word.keys.allSatisfy({ $0.layoutID == layout.id }) else {
+            log.info("Skipped: layout changed within the word")
+            return
+        }
+        let strokes = word.keys.map(\.stroke)
         guard let typed = WrongLayoutDetector.text(of: strokes, on: layout),
               let conversion = WrongLayoutDetector.conversion(of: strokes, typedOn: layout, among: layouts)
         else { return }
@@ -260,6 +282,22 @@ final class AutoFlip {
         }
         // Terminals don't autocorrect, and the caret they report needn't be where a full-screen program draws it.
         let checksCaret = !AppDelegate.terminalBundleIDs.contains(bundleID)
+        // Words typed before this one on the same layout, nearest last.
+        let candidates = Array(history.previous.dropLast().reversed().prefix {
+            $0.startIsKnown && !$0.keys.isEmpty && $0.keys.allSatisfy { $0.layoutID == layout.id }
+        }.reversed()).map { $0.keys.map(\.stroke) }
+        let earlier = candidates.suffix(
+            WrongLayoutDetector.earlierWordCount(in: candidates, from: layout, to: conversion.target)
+        )
+        func flip(_ words: [[KeyStroke]]) -> Flip {
+            func line(on layout: KeyboardLayout) -> String {
+                words.map { (WrongLayoutDetector.text(of: $0, on: layout) ?? "") + " " }.joined()
+            }
+            return Flip(
+                word: typed, typed: line(on: layout), converted: line(on: conversion.target), wordCount: words.count,
+                source: layout
+            )
+        }
         let count = eventCount
         Task {
             // Let the app insert the space (and autocorrect the word) first. Skip if the user is already typing on,
@@ -269,13 +307,16 @@ final class AutoFlip {
                 log.info("Skipped: typing continued")
                 return
             }
-            guard !checksCaret || Self.textBeforeCaretMatches(typed + " ") else {
+            // If an earlier word isn't in the text as typed, convert only this one.
+            let options = earlier.isEmpty ? [flip([strokes])] : [flip(earlier + [strokes]), flip([strokes])]
+            guard let flip = options.first(where: { !checksCaret || Self.textBeforeCaretMatches($0.typed) }) else {
                 log.info("Skipped: different text before the caret in \(bundleID, privacy: .public)")
                 return
             }
-            Keyboard.replace(last: strokes.count + 1, with: conversion.text + " ")
+            Keyboard.replace(last: flip.typed.count, with: flip.converted)
+            history.convertLastWords(flip.wordCount, to: conversion.target.id)
             conversion.target.select()
-            lastFlip = Flip(typed: typed, conversion: conversion)
+            lastFlip = flip
             onFlip(conversion)
         }
     }
