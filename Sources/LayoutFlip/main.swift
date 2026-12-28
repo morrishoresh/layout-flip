@@ -16,19 +16,24 @@ if let command = arguments.first, ["--list", "--detect", "--convert", "--flip-li
     if command == "--detect" {
         MainActor.assumeIsolated {
             for text in arguments.dropFirst() {
-                let source = LayoutConverter.sourceLayout(of: text, among: layouts)
-                let words = text.split(separator: " ").map { word in
-                    word.unicodeScalars.compactMap { source?.strokes[String($0)] }
-                }
-                guard let source, let result = WrongLayoutDetector.detect(words, typedOn: source, among: layouts) else {
+                guard let source = LayoutConverter.sourceLayout(of: text, among: layouts) else {
                     print("\(text)\t-")
                     continue
                 }
-                let converted = words.enumerated().map { index, strokes in
-                    let layout = index < words.count - result.wordCount ? source : result.target
-                    return WrongLayoutDetector.text(of: strokes, on: layout) ?? ""
+                let words = text.split(separator: " ").map { word in
+                    TypingHistory.Word(keys: word.unicodeScalars.compactMap { scalar in
+                        source.strokes[String(scalar)].map { .init(stroke: $0, layoutID: source.id, text: String(scalar)) }
+                    })
                 }
-                print("\(text)\t\(result.target.name): \(converted.joined(separator: " "))")
+                guard let result = WrongLayoutDetector.detect(words, typedOn: source, among: layouts) else {
+                    print("\(text)\t-")
+                    continue
+                }
+                let converted = words.suffix(result.wordCount).map {
+                    WrongLayoutDetector.text(of: $0.strokes, on: result.target) ?? ""
+                }
+                let line = words.dropLast(result.wordCount).map(\.text) + converted
+                print("\(text)\t\(result.target.name): \(line.joined(separator: " "))")
             }
         }
         exit(0)

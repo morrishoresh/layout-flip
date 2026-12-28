@@ -25,12 +25,14 @@ The shortcut copies the selection, pastes the converted text and restores the cl
 
 **Flip automatically** (Settings…, off by default): on Space, the text just typed is converted if it is misspelled in the current layout's language and correctly spelled on exactly one other layout. The input source switches too.
 
-- A single word needs at least 4 letters. Several words are converted together if those that are correct only when converted have at least 3 letters in total.
+- A single word needs at least 4 letters, or 3 if the sentence already has words typed on the other layout. Several words are converted together if those that are correct only when converted have at least 3 letters in total.
 - Words that are correct on both layouts (`to` / `אם`) follow the words around them: they are converted after a converted word or at the start of a sentence, but not after a word that stays as typed.
-- At most the last 10 words are considered, back to the last click, Return or app switch.
+- A capital letter the current layout has no letter for (Shift+T types nothing on the Hebrew layout) means the word was typed on the wrong one, even if it is a name. A slip of Shift doesn't count: the same letter typed again without it, or a word that is correct apart from the mark Shift added (`שׁלום`). Names without a capital are converted only together with other words, and only if they can't be words as typed (`ןםמ`).
+- In the middle of a sentence, a word of up to 4 letters that macOS has a spelling correction for is taken as a typo, not as Hebrew or Arabic. Those are written without most vowels, so many typos happen to be words.
+- At most the last 10 words are considered, back to the last click, Return, arrow key, ⌥⌫, ⌘ or ⌃ shortcut, or app switch. What is typed after one of these counts as a new word.
 - The shortcut undoes the flip if pressed before typing or clicking anything else. That word is then left alone until LayoutFlip restarts.
 - Off in terminals and code editors unless enabled for the app with "Flip Automatically in ..." in the menu.
-- Words ended with Return or Tab are not checked, and a flip is skipped when typing continues within about 30 ms.
+- Words ended with Return or Tab are not checked. A flip is skipped when typing continues before it, within about 30 ms, or up to 150 ms in apps that are slow to show the text.
 - It needs a macOS spelling dictionary for each layout's language. The keys of the last few words are kept in memory only and never logged.
 
 In a terminal the shortcut types U+E000, which converts the text before the cursor in:
