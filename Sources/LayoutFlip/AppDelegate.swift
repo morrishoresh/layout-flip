@@ -9,6 +9,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var statusItem: NSStatusItem!
     private var hotKey: HotKey!
     private var settings: SettingsWindowController?
+    private lazy var autoFlip = AutoFlip { [weak self] conversion in
+        self?.log.info("Flipped automatically \(conversion.source.name) -> \(conversion.target.name)")
+    }
     private var converting = false
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -26,15 +29,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         NSUpdateDynamicServices()
 
         if !AXIsProcessTrusted() { requestAccessibility() }
+        startAutoFlip()
         log.info("Launched")
+    }
+
+    @discardableResult
+    private func startAutoFlip() -> Bool {
+        let started = autoFlip.update()
+        if !started { log.error("Creating the keyboard event tap failed") }
+        return started
     }
 
     // MARK: Menu
 
     func menuNeedsUpdate(_ menu: NSMenu) {
         menu.removeAllItems()
+        // Retried here in case the permission was granted after launch.
+        if AutoFlip.isEnabled, !autoFlip.isRunning { startAutoFlip() }
         menu.addItem(withTitle: "Convert Selection (\(Shortcut.saved.displayString))", action: #selector(convertSelection), keyEquivalent: "")
             .target = self
+        if AutoFlip.isEnabled, let app = NSWorkspace.shared.frontmostApplication, let bundleID = app.bundleIdentifier {
+            let item = menu.addItem(
+                withTitle: "Flip Automatically in \(app.localizedName ?? bundleID)",
+                action: #selector(toggleAutoFlipInApp(_:)), keyEquivalent: ""
+            )
+            item.target = self
+            item.representedObject = bundleID
+            item.state = AutoFlip.isAllowed(in: bundleID) ? .on : .off
+        }
 
         menu.addItem(.separator())
         menu.addItem(.sectionHeader(title: "Keyboard Layouts"))
@@ -61,11 +83,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(withTitle: "Quit LayoutFlip", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
     }
 
+    @objc private func toggleAutoFlipInApp(_ sender: NSMenuItem) {
+        guard let bundleID = sender.representedObject as? String else { return }
+        AutoFlip.setAllowed(!AutoFlip.isAllowed(in: bundleID), in: bundleID)
+    }
+
     @objc private func showSettings() {
         if settings == nil {
-            settings = SettingsWindowController(hotKey: hotKey) { [weak self] in
-                self?.log.info("Shortcut set to \(Shortcut.saved.displayString)")
-            }
+            settings = SettingsWindowController(
+                hotKey: hotKey,
+                onChange: { [weak self] in self?.log.info("Shortcut set to \(Shortcut.saved.displayString)") },
+                onAutoFlipChange: { [weak self] in self?.startAutoFlip() ?? false }
+            )
         }
         settings?.show()
     }
@@ -105,7 +134,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     /// Terminals can't replace a selection, so there the shortcut types `terminalMarker`, which the zsh widget
     /// (layout-flip.zsh) and the Claude Code mod (claude-code/) take as a request to convert the text before the caret.
-    private static let terminalBundleIDs: Set<String> = [
+    static let terminalBundleIDs: Set<String> = [
         "com.apple.Terminal", "com.googlecode.iterm2", "com.mitchellh.ghostty", "dev.warp.Warp-Stable",
         "net.kovidgoyal.kitty", "org.alacritty", "com.github.wez.wezterm",
     ]
@@ -115,6 +144,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func replaceSelection() async {
         await waitForModifierRelease()
+        // Right after an automatic flip the shortcut undoes it.
+        if let layout = autoFlip.undoLastFlip() {
+            log.info("Undid automatic flip, back to \(layout.name)")
+            return
+        }
         if let bundleID = NSWorkspace.shared.frontmostApplication?.bundleIdentifier, Self.terminalBundleIDs.contains(bundleID) {
             Keyboard.type(Self.terminalMarker)
             log.info("Sent marker to \(bundleID)")
@@ -313,6 +347,26 @@ private final class ConversionPicker: NSObject {
 }
 
 enum Keyboard {
+    /// Marks the events LayoutFlip sends, so that `AutoFlip` ignores them.
+    static let eventTag: Int64 = 0x4C46_6C70  // "LFlp"
+
+    private static func eventSource() -> CGEventSource? {
+        let source = CGEventSource(stateID: .hidSystemState)
+        source?.userData = eventTag
+        return source
+    }
+
+    /// Deletes `count` characters before the caret and types `text` instead.
+    static func replace(last count: Int, with text: String) {
+        for _ in 0..<count { press(keyCode: kVK_Delete, flags: []) }
+        // An event holds at most 20 UTF-16 units.
+        var rest = Substring(text)
+        while !rest.isEmpty {
+            type(String(rest.prefix(16)))
+            rest = rest.dropFirst(16)
+        }
+    }
+
     /// Presses the key that types `character` on the ASCII-capable layout (so ⌘C stays ⌘C on Dvorak).
     static func press(_ character: String, flags: CGEventFlags, fallback: Int) {
         press(keyCode: Int(KeyboardLayout.asciiCapable()?.strokes[character]?.keyCode ?? UInt16(fallback)), flags: flags)
@@ -320,7 +374,7 @@ enum Keyboard {
 
     /// Types `text` regardless of the active layout.
     static func type(_ text: String) {
-        let source = CGEventSource(stateID: .hidSystemState)
+        let source = eventSource()
         let utf16 = Array(text.utf16)
         for keyDown in [true, false] {
             let event = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: keyDown)
@@ -332,7 +386,7 @@ enum Keyboard {
 
     static func press(keyCode: Int, flags: CGEventFlags) {
         let keyCode = CGKeyCode(keyCode)
-        let source = CGEventSource(stateID: .hidSystemState)
+        let source = eventSource()
         for keyDown in [true, false] {
             let event = CGEvent(keyboardEventSource: source, virtualKey: keyCode, keyDown: keyDown)
             event?.flags = flags

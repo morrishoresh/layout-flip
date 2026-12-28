@@ -83,14 +83,19 @@ final class ShortcutRecorder: NSView {
 final class SettingsWindowController: NSWindowController {
     private let hotKey: HotKey
     private let onChange: () -> Void
+    private let onAutoFlipChange: () -> Bool
     private let recorder = ShortcutRecorder(shortcut: Shortcut.saved)
+    private lazy var autoFlipCheckbox = NSButton(
+        checkboxWithTitle: "Flip automatically", target: self, action: #selector(toggleAutoFlip)
+    )
     private let statusLabel = NSTextField(wrappingLabelWithString: "")
 
-    init(hotKey: HotKey, onChange: @escaping () -> Void) {
+    init(hotKey: HotKey, onChange: @escaping () -> Void, onAutoFlipChange: @escaping () -> Bool) {
         self.hotKey = hotKey
         self.onChange = onChange
+        self.onAutoFlipChange = onAutoFlipChange
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 400, height: 120),
+            contentRect: NSRect(x: 0, y: 0, width: 400, height: 190),
             styleMask: [.titled, .closable], backing: .buffered, defer: false
         )
         window.title = "LayoutFlip Settings"
@@ -109,7 +114,13 @@ final class SettingsWindowController: NSWindowController {
         row.spacing = 8
         statusLabel.textColor = .secondaryLabelColor
         statusLabel.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
-        let column = NSStackView(views: [row, statusLabel])
+        let autoFlipLabel = NSTextField(wrappingLabelWithString:
+            "On Space, converts a word that is misspelled in the current layout but correct in another. "
+                + "Press the shortcut right after to undo.")
+        autoFlipLabel.textColor = .secondaryLabelColor
+        autoFlipLabel.font = statusLabel.font
+        let column = NSStackView(views: [row, statusLabel, autoFlipCheckbox, autoFlipLabel])
+        column.setCustomSpacing(16, after: statusLabel)
         column.orientation = .vertical
         column.alignment = .leading
         column.edgeInsets = NSEdgeInsets(top: 20, left: 20, bottom: 20, right: 20)
@@ -121,10 +132,23 @@ final class SettingsWindowController: NSWindowController {
 
     func show() {
         recorder.shortcut = Shortcut.saved
+        autoFlipCheckbox.state = AutoFlip.isEnabled ? .on : .off
         updateStatus()
         if window?.isVisible == false { window?.center() }
         NSApp.activate()
         window?.makeKeyAndOrderFront(nil)
+    }
+
+    @objc private func toggleAutoFlip() {
+        AutoFlip.isEnabled = autoFlipCheckbox.state == .on
+        guard !onAutoFlipChange() else { return }
+        AutoFlip.isEnabled = false
+        autoFlipCheckbox.state = .off
+        CGRequestListenEventAccess()
+        showAlert(
+            "LayoutFlip can't watch the keyboard",
+            "Allow it under System Settings › Privacy & Security › Accessibility and Input Monitoring, then try again."
+        )
     }
 
     @objc private func resetShortcut() {

@@ -5,11 +5,25 @@ import AppKit
 //   LayoutFlip --convert "akuo"       conversion to every other layout
 //   LayoutFlip --flip-line "ls -שךך"  shell line with its trailing wrong-layout run converted (used by the zsh widget);
 //                                     printed without a newline, and the active input source switches to the target
+//   LayoutFlip --detect WORD...       for each word, what "Flip automatically" would do with it
 let arguments = Array(CommandLine.arguments.dropFirst())
-if let command = arguments.first, ["--list", "--convert", "--flip-line"].contains(command) {
+if let command = arguments.first, ["--list", "--detect", "--convert", "--flip-line"].contains(command) {
     let layouts = KeyboardLayout.enabled()
     if command == "--list" {
         layouts.forEach { print("\($0.name)\t\($0.id)") }
+        exit(0)
+    }
+    if command == "--detect" {
+        MainActor.assumeIsolated {
+            for word in arguments.dropFirst() {
+                let source = LayoutConverter.sourceLayout(of: word, among: layouts)
+                let strokes = word.unicodeScalars.compactMap { source?.strokes[String($0)] }
+                let conversion = source.flatMap {
+                    WrongLayoutDetector.conversion(of: strokes, typedOn: $0, among: layouts)
+                }
+                print("\(word)\t\(conversion.map { "\($0.target.name): \($0.text)" } ?? "-")")
+            }
+        }
         exit(0)
     }
     guard arguments.count == 2 else {

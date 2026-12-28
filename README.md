@@ -23,6 +23,13 @@ Menu-bar app that fixes text typed with the wrong keyboard layout (e.g. `akuo` -
 
 The shortcut copies the selection, pastes the converted text and restores the clipboard. With nothing selected, it selects the text via Accessibility, or in apps that don't expose it (e.g. Firefox) with ⇧⌘← (⇧⌘→ in a right-to-left paragraph), then pastes the line with only its trailing run converted. The Services entry replaces the selection directly without touching the clipboard. If the Services entry is missing, enable it in System Settings › Keyboard › Keyboard Shortcuts › Services › Text.
 
+**Flip automatically** (Settings…, off by default): on Space, the word just typed is converted if it is misspelled in the current layout's language and exactly one other layout gives a correctly spelled word of at least 4 letters. The input source switches too.
+
+- The shortcut undoes the flip if pressed before typing or clicking anything else. That word is then left alone until LayoutFlip restarts.
+- Off in terminals and code editors unless enabled for the app with "Flip Automatically in ..." in the menu.
+- Words ended with Return or Tab are not checked, and a flip is skipped when typing continues within about 30 ms.
+- It needs a macOS spelling dictionary for each layout's language. The keys of the current word are kept in memory only and never logged.
+
 In a terminal the shortcut types U+E000, which converts the text before the cursor in:
 
 - zsh: source `layout-flip.zsh` from `~/.zshrc` (see the header of `shell/layout-flip.zsh`).
@@ -35,6 +42,7 @@ Command-line check of the layout maps:
 ```sh
 build/LayoutFlip.app/Contents/MacOS/LayoutFlip --list
 build/LayoutFlip.app/Contents/MacOS/LayoutFlip --convert "akuo"
+build/LayoutFlip.app/Contents/MacOS/LayoutFlip --detect akuo hello   # what "Flip automatically" would do
 ```
 
 Logs: `log stream --predicate 'subsystem == "com.morrishoresh.LayoutFlip"'`
