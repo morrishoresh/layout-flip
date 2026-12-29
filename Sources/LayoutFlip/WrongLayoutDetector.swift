@@ -1,7 +1,7 @@
 import AppKit
 import Carbon
 
-/// Decides whether the last words were typed on the wrong layout, using the macOS spelling dictionaries.
+/// Decides whether the last words were typed on the wrong layout, using the macOS spelling dictionaries and link detector.
 ///
 /// The limits below were measured. A mistyped 4-letter English word is a Hebrew word on the other layout 8% of the time,
 /// a 5-letter one 0.3%; a mistyped 4-letter Hebrew word is an English one 1% of the time. macOS has a correction for 93%
@@ -48,7 +48,7 @@ enum WrongLayoutDetector {
         /// A word on both, e.g. "to" and "אם".
         case either
         /// Only makes sense converted; `letters` says how strongly.
-        case converts(letters: Int)
+        case converts(letters: Int, isURL: Bool = false)
     }
 
     /// What to convert once the last of `words` is typed; nil unless exactly one other layout fits.
@@ -78,6 +78,7 @@ enum WrongLayoutDetector {
         var evidence: [(letters: Int, typed: String)] = []
         var startsSentence = true
         var followsCorrectWord = false
+        var precedesURL = false
         scan: for (index, word) in words.reversed().enumerated() {
             guard word.isTyped(on: source), !rejected.contains(word.strokes) else { break }
             switch fit(of: word, from: sourceLanguage, to: target, targetLanguage) {
@@ -89,11 +90,13 @@ enum WrongLayoutDetector {
                 followsCorrectWord = isCorrect && !startsSentence
                 break scan
             case .either:
-                possible = index + 1
-            case .converts(let letters):
+                // A sentence in any language can contain a URL, so it says nothing about the words before it.
+                if !precedesURL { possible = index + 1 }
+            case .converts(let letters, let isURL):
                 possible = index + 1
                 certain = possible
                 evidence.append((letters, word.text))
+                precedesURL = isURL
             }
         }
         let isMixed = words.contains { $0.isTyped(on: target) }
@@ -113,6 +116,11 @@ enum WrongLayoutDetector {
             return .stays(isCorrect: isWord(typed, in: sourceLanguage))
         }
         if converted == typed { return .same }
+        // Checked before capitals, which a URL can have anywhere. Without "www." it may be an ordinary word converted:
+        // "yflt.cm" is "надеюсь" on the Russian layout.
+        if isURL(converted), !isURL(typed), converted.hasPrefix("www.") || !isPlausible(typed, in: sourceLanguage) {
+            return .converts(letters: maximumTypoLetters + 1, isURL: true)
+        }
         if hasLostCapital(word, on: target) {
             // Certain, even for names and acronyms the dictionary doesn't know. For those the capital has to come first:
             // after a quote, Shift may just have been held too long.
@@ -176,6 +184,22 @@ enum WrongLayoutDetector {
     /// Whether the text can't be a word, known or not.
     private static func isImpossible(_ text: String) -> Bool {
         zip(text, text.dropFirst()).contains { finalCharacters.contains($0) && $1.isLetter }
+    }
+
+    /// Whether the text may be meant as typed: a possible word, or correct words without a space between them ("ναι.δε").
+    private static func isPlausible(_ text: String, in language: String) -> Bool {
+        if plainWord(in: text) != nil, !isImpossible(text) { return true }
+        return text.split { !$0.isLetter }.allSatisfy { isWord(String($0), in: language) }
+    }
+
+    private static let linkDetector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue)
+
+    /// Whether macOS would make the text a link: a URL, also without "https://", or an email address.
+    private static func isURL(_ text: String) -> Bool {
+        guard let link = linkDetector?.firstMatch(in: text, range: NSRange(location: 0, length: text.utf16.count)),
+              let range = Range(link.range, in: text) else { return false }
+        return text[..<range.lowerBound].allSatisfy(openingMarks.contains)
+            && text[range.upperBound...].allSatisfy(closingMarks.contains)
     }
 
     /// A Latin word without a vowel, e.g. "tbh". macOS knows many of these.
